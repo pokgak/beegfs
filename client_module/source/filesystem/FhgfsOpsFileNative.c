@@ -594,14 +594,37 @@ static int beegfs_lock(struct file* filp, int cmd, struct file_lock* flock)
 static int beegfs_mmap(struct file* filp, struct vm_area_struct* vma)
 {
    App* app = FhgfsOps_getApp(file_dentry(filp)->d_sb);
+   struct FhgfsInode* fhgfsInode = BEEGFS_INODE(file_inode(filp));
    int err = -EINVAL;
+   uint32_t remoteVersion;
+   bool mustAcquire = true;
+   FhgfsOpsErr versionErr;
 
    FhgfsOpsHelper_logOp(5, app, file_dentry(filp), file_inode(filp), __func__);
    IGNORE_UNUSED_VARIABLE(app);
 
-   err = beegfs_acquire_range(filp, 0, LLONG_MAX);
-   if(err)
-      return err;
+   versionErr = FhgfsOpsRemoting_getFileVersion(app, &fhgfsInode->entryInfo, &remoteVersion);
+   if (versionErr == FhgfsOpsErr_SUCCESS)
+   {
+      FhgfsInode_entryInfoWriteLock(fhgfsInode);
+      {
+         mustAcquire =
+            (fhgfsInode->fileVersion > remoteVersion &&
+               fhgfsInode->fileVersion - remoteVersion < 0x80000000ULL) ||
+            (fhgfsInode->fileVersion < remoteVersion &&
+               remoteVersion - fhgfsInode->fileVersion < 0x80000000ULL);
+
+         fhgfsInode->fileVersion = remoteVersion;
+      }
+      FhgfsInode_entryInfoWriteUnlock(fhgfsInode);
+   }
+
+   if (mustAcquire)
+   {
+      err = beegfs_acquire_range(filp, 0, LLONG_MAX);
+      if(err)
+         return err;
+   }
 
    err = generic_file_mmap(filp, vma);
    return err;
